@@ -8,7 +8,8 @@ app = Flask(__name__)
 PIPED_INSTANCES = [
     "https://pipedapi." + "kavin.rocks",
     "https://pipedapi." + "adminforge.de",
-    "https://api.piped." + "private.coffee"
+    "https://api.piped." + "private.coffee",
+    "https://pipedapi." + "drgns.space"
 ]
 
 def clean_metadata(artist, title):
@@ -28,7 +29,7 @@ def index():
 def search():
     query = request.args.get('q', '').strip()
     if not query:
-        return jsonify([])
+        return jsonify({"results": []})
 
     results = []
 
@@ -50,12 +51,13 @@ def search():
                         continue
                     results.append({
                         "id": vid_id,
-                        "url": f"piped:{vid_id}",
+                        "src": f"/api/stream?url=piped:{vid_id}",
                         "title": item.get("title", "Без названия"),
                         "artist": item.get("uploaderName", "Исполнитель").replace(" - Topic", ""),
                         "duration": item.get("duration", 0),
                         "artwork": item.get("thumbnail", ""),
-                        "source": "Full"
+                        "source": "youtube",
+                        "preview": False
                     })
                 if results:
                     break
@@ -81,18 +83,18 @@ def search():
                 stream_link = "https://api.audius." + f"co/v1/tracks/{tid}/stream?app_name=AuraSound"
                 results.append({
                     "id": str(tid),
-                    "url": stream_link,
-                    "stream_url": stream_link,
+                    "src": stream_link,
                     "title": item.get("title", "Трек"),
                     "artist": item.get("user", {}).get("name", "Исполнитель"),
                     "duration": item.get("duration", 0),
                     "artwork": artwork,
-                    "source": "Full"
+                    "source": "audius",
+                    "preview": False
                 })
     except Exception:
         pass
 
-    # 3. Надежный каталог Deezer API + iTunes API (чтобы поиск никогда не был пустым)
+    # 3. Запасной каталог Deezer API (30-секундные превью)
     if len(results) < 5:
         try:
             deezer_search = "https://api.deezer." + "com/search"
@@ -108,17 +110,18 @@ def search():
                         continue
                     results.append({
                         "id": str(item.get("id")),
-                        "url": preview,
-                        "stream_url": preview,
+                        "src": preview,
                         "title": item.get("title", "Трек"),
                         "artist": item.get("artist", {}).get("name", "Исполнитель"),
                         "duration": 30,
                         "artwork": item.get("album", {}).get("cover_big", ""),
-                        "source": "30s Preview"
+                        "source": "deezer",
+                        "preview": True
                     })
         except Exception:
             pass
 
+    # 4. Запасной каталог iTunes API
     if len(results) == 0:
         try:
             itunes_search = "https://itunes.apple." + "com/search"
@@ -135,24 +138,24 @@ def search():
                     art = item.get("artworkUrl100", "").replace("100x100", "400x400")
                     results.append({
                         "id": str(item.get("trackId")),
-                        "url": preview,
-                        "stream_url": preview,
+                        "src": preview,
                         "title": item.get("trackName", "Трек"),
                         "artist": item.get("artistName", "Исполнитель"),
                         "duration": 30,
                         "artwork": art,
-                        "source": "30s Preview"
+                        "source": "itunes",
+                        "preview": True
                     })
         except Exception:
             pass
 
-    return jsonify(results)
+    return jsonify({"results": results})
 
 @app.route('/api/stream')
 def stream():
     track_url = request.args.get('url', '').strip()
     if not track_url:
-        return jsonify({"error": "No URL"}), 400
+        return "No URL", 400
 
     if track_url.startswith("piped:") or "youtube.com" in track_url or "youtu.be" in track_url:
         vid_id = track_url.replace("piped:", "")
