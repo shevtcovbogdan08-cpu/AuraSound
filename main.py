@@ -5,25 +5,26 @@ from flask import Flask, render_template, request, jsonify, redirect
 
 app = Flask(__name__)
 
-PIPED_INSTANCES = [
-    "https://pipedapi." + "kavin.rocks",
-    "https://pipedapi." + "adminforge.de",
-    "https://api.piped." + "private.coffee",
-    "https://pipedapi." + "drgns.space"
-]
 
 def clean_metadata(artist, title):
     text = f"{artist} {title}" if artist else title
     text = re.sub(r'\.(mp3|wav|ogg|flac|m4a)$', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\(.*?\)|\[.*?\]', '', text)
-    text = re.sub(r'\b(official|audio|video|lyrics|lyric|mv|hd|4k|prod\.?|feat\.?|ft\.?|remix|slowed|reverb|topic)\b', '', text, flags=re.IGNORECASE)
+    text = re.sub(
+        r'\b(official|audio|video|lyrics|lyric|mv|hd|4k|prod\.?|feat\.?|ft\.?|remix|slowed|reverb|topic)\b',
+        '',
+        text,
+        flags=re.IGNORECASE
+    )
     text = re.sub(r'[-–—|]+', ' ', text)
     text = re.sub(r'\s+', ' ', text).strip()
     return text
 
+
 @app.route('/')
 def index():
     return render_template('index.html')
+
 
 @app.route('/api/search')
 def search():
@@ -33,44 +34,13 @@ def search():
 
     results = []
 
-    # 1. Полные треки YouTube через открытые зеркала Piped API
-    for instance in PIPED_INSTANCES:
-        try:
-            r = requests.get(
-                f"{instance}/search",
-                params={"q": query, "filter": "music_songs"},
-                timeout=4
-            )
-            if r.status_code == 200:
-                items = r.json().get("items", [])
-                for item in items[:15]:
-                    url_part = item.get("url", "")
-                    if "v=" in url_part:
-                        vid_id = url_part.split("v=")[-1].split("&")[0]
-                    else:
-                        continue
-                    results.append({
-                        "id": vid_id,
-                        "src": f"/api/stream?url=piped:{vid_id}",
-                        "title": item.get("title", "Без названия"),
-                        "artist": item.get("uploaderName", "Исполнитель").replace(" - Topic", ""),
-                        "duration": item.get("duration", 0),
-                        "artwork": item.get("thumbnail", ""),
-                        "source": "youtube",
-                        "preview": False
-                    })
-                if results:
-                    break
-        except Exception:
-            continue
-
-    # 2. Полные треки из Audius API
+    # 1. Полные треки из Audius API (3-5+ минут, играют напрямую без блокировок)
     try:
         audius_search = "https://api.audius." + "co/v1/tracks/search"
         r = requests.get(
             audius_search,
-            params={"query": query, "limit": 10, "app_name": "AuraSound"},
-            timeout=4
+            params={"query": query, "limit": 15, "app_name": "AuraSound"},
+            timeout=5
         )
         if r.status_code == 200:
             for item in r.json().get("data", []):
@@ -94,41 +64,40 @@ def search():
     except Exception:
         pass
 
-    # 3. Запасной каталог Deezer API (30-секундные превью)
-    if len(results) < 5:
-        try:
-            deezer_search = "https://api.deezer." + "com/search"
-            r = requests.get(
-                deezer_search,
-                params={"q": query, "limit": 15},
-                timeout=4
-            )
-            if r.status_code == 200:
-                for item in r.json().get("data", []):
-                    preview = item.get("preview")
-                    if not preview:
-                        continue
-                    results.append({
-                        "id": str(item.get("id")),
-                        "src": preview,
-                        "title": item.get("title", "Трек"),
-                        "artist": item.get("artist", {}).get("name", "Исполнитель"),
-                        "duration": 30,
-                        "artwork": item.get("album", {}).get("cover_big", ""),
-                        "source": "deezer",
-                        "preview": True
-                    })
-        except Exception:
-            pass
+    # 2. Каталог Deezer API (мгновенный запуск без ошибок)
+    try:
+        deezer_search = "https://api.deezer." + "com/search"
+        r = requests.get(
+            deezer_search,
+            params={"q": query, "limit": 15},
+            timeout=5
+        )
+        if r.status_code == 200:
+            for item in r.json().get("data", []):
+                preview = item.get("preview")
+                if not preview:
+                    continue
+                results.append({
+                    "id": str(item.get("id")),
+                    "src": preview,
+                    "title": item.get("title", "Трек"),
+                    "artist": item.get("artist", {}).get("name", "Исполнитель"),
+                    "duration": 30,
+                    "artwork": item.get("album", {}).get("cover_big", ""),
+                    "source": "deezer",
+                    "preview": True
+                })
+    except Exception:
+        pass
 
-    # 4. Запасной каталог iTunes API
-    if len(results) == 0:
+    # 3. Запасной каталог iTunes API
+    if len(results) < 5:
         try:
             itunes_search = "https://itunes.apple." + "com/search"
             r = requests.get(
                 itunes_search,
                 params={"term": query, "media": "music", "country": "RU", "limit": 15},
-                timeout=4
+                timeout=5
             )
             if r.status_code == 200:
                 for item in r.json().get("results", []):
@@ -151,31 +120,14 @@ def search():
 
     return jsonify({"results": results})
 
+
 @app.route('/api/stream')
 def stream():
     track_url = request.args.get('url', '').strip()
     if not track_url:
         return "No URL", 400
-
-    if track_url.startswith("piped:") or "youtube.com" in track_url or "youtu.be" in track_url:
-        vid_id = track_url.replace("piped:", "")
-        if "v=" in vid_id:
-            vid_id = vid_id.split("v=")[-1].split("&")[0]
-
-        for instance in PIPED_INSTANCES:
-            try:
-                r = requests.get(f"{instance}/streams/{vid_id}", timeout=5)
-                if r.status_code == 200:
-                    streams = r.json().get("audioStreams", [])
-                    best = sorted(streams, key=lambda x: x.get("bitrate", 0), reverse=True)
-                    if best and best[0].get("url"):
-                        return redirect(best[0]["url"], code=302)
-            except Exception:
-                continue
-
-        return "Stream unavailable", 502
-
     return redirect(track_url, code=302)
+
 
 @app.route('/api/lyrics')
 def lyrics():
@@ -207,6 +159,7 @@ def lyrics():
             continue
 
     return jsonify({'synced': '', 'plain': ''})
+
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5000))
