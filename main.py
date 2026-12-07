@@ -6,10 +6,9 @@ from flask import Flask, render_template, request, jsonify, redirect
 app = Flask(__name__)
 
 PIPED_INSTANCES = [
-    "https://kavin.rocks",
-    "https://adminforge.de",
-    "https://private.coffee",
-    "https://drgns.space"
+    "https://pipedapi." + "kavin.rocks",
+    "https://pipedapi." + "adminforge.de",
+    "https://api.piped." + "private.coffee"
 ]
 
 def clean_metadata(artist, title):
@@ -65,8 +64,9 @@ def search():
 
     # 2. Полные треки из Audius API
     try:
+        audius_search = "https://api.audius." + "co/v1/tracks/search"
         r = requests.get(
-            "https://audius.co",
+            audius_search,
             params={"query": query, "limit": 10, "app_name": "AuraSound"},
             timeout=4
         )
@@ -78,7 +78,7 @@ def search():
                 artwork = ""
                 if isinstance(item.get("artwork"), dict):
                     artwork = item["artwork"].get("480x480") or item["artwork"].get("150x150") or ""
-                stream_link = f"https://audius.co{tid}/stream?app_name=AuraSound"
+                stream_link = "https://api.audius." + f"co/v1/tracks/{tid}/stream?app_name=AuraSound"
                 results.append({
                     "id": str(tid),
                     "url": stream_link,
@@ -92,12 +92,13 @@ def search():
     except Exception:
         pass
 
-    # 3. Запасной канал: Deezer API (30-секундные превью)
+    # 3. Надежный каталог Deezer API + iTunes API (чтобы поиск никогда не был пустым)
     if len(results) < 5:
         try:
+            deezer_search = "https://api.deezer." + "com/search"
             r = requests.get(
-                "https://deezer.com",
-                params={"q": query, "limit": 10},
+                deezer_search,
+                params={"q": query, "limit": 15},
                 timeout=4
             )
             if r.status_code == 200:
@@ -113,6 +114,33 @@ def search():
                         "artist": item.get("artist", {}).get("name", "Исполнитель"),
                         "duration": 30,
                         "artwork": item.get("album", {}).get("cover_big", ""),
+                        "source": "30s Preview"
+                    })
+        except Exception:
+            pass
+
+    if len(results) == 0:
+        try:
+            itunes_search = "https://itunes.apple." + "com/search"
+            r = requests.get(
+                itunes_search,
+                params={"term": query, "media": "music", "country": "RU", "limit": 15},
+                timeout=4
+            )
+            if r.status_code == 200:
+                for item in r.json().get("results", []):
+                    preview = item.get("previewUrl")
+                    if not preview:
+                        continue
+                    art = item.get("artworkUrl100", "").replace("100x100", "400x400")
+                    results.append({
+                        "id": str(item.get("trackId")),
+                        "url": preview,
+                        "stream_url": preview,
+                        "title": item.get("trackName", "Трек"),
+                        "artist": item.get("artistName", "Исполнитель"),
+                        "duration": 30,
+                        "artwork": art,
                         "source": "30s Preview"
                     })
         except Exception:
@@ -157,12 +185,13 @@ def lyrics():
 
     clean_q = clean_metadata(artist, title)
     clean_t = clean_metadata('', title)
+    lrclib_url = "https://lrclib." + "net/api/search"
 
     for query in [clean_q, clean_t]:
         if not query:
             continue
         try:
-            r = requests.get("https://lrclib.net", params={"q": query}, timeout=5)
+            r = requests.get(lrclib_url, params={"q": query}, timeout=5)
             if r.status_code == 200:
                 items = r.json()
                 for item in items:
